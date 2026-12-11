@@ -637,6 +637,19 @@ if [ -n "$chimera_root" ] && [ -x "$engine" ] && [ -f "$pkg" ]; then
 	"$engine" --project "$work/vb-idle.chimeraProject" "$pkg" --files "$work/vbgame" --save-state "120=$work/vb-idle-engine.state" > "$work/vb-idle.engine" 2>&1
 	check "engine:vb" "a Virtual Boy project plays a 300-frame movie in Chimera's engine, and the movie's A held at frame 120 makes another state than the idle movie's" \
 		sh -c "grep -q '^frames=300' '$work/vb.engine' && grep -q '^frames=300' '$work/vb-idle.engine' && [ -s '$work/vb-engine.state' ] && ! cmp -s '$work/vb-engine.state' '$work/vb-idle-engine.state'"
+	# turbo <test> <project> <frames> <chimera-run arguments...>: Chimera's Turbo
+	# seek runs frames without drawing them and stores states on the way; a
+	# state stored at each frame given must be the same bytes as one stored
+	# after the same frames drawn (the picture and the drawing switch are in
+	# no state, and Mednafen is never told to skip drawing)
+	turbo() {
+		tb_test="$1"; tb_project="$2"; tb_frames="$3"; shift 3
+		"$engine" --project "$tb_project" "$pkg" "$@" --check-turbo-states "$tb_frames" > "$tb_project.turbo" 2>&1
+		tb_rc=$?; tb_same="$(grep -c ': the same' "$tb_project.turbo")"
+		check "$tb_test" "states stored at frames $tb_frames are the same bytes drawn or not, as a Turbo seek runs them: $tb_same the same$(sed -n 's/^turbo-states   [^:]*: /; differs: /p' "$tb_project.turbo" | sort -u | head -3 | tr -d '\n')" \
+			[ "$tb_rc" = 0 -a "$tb_same" = "$(echo "$tb_frames" | tr ',' '\n' | wc -l)" ]
+	}
+	turbo "engine:turbo-states" "$work/vb.chimeraProject" 100,200,300 --files "$work/vbgame"
 	if [ -n "$cue" ] && [ -f "$bios_na" ] && [ -f "$bios_jp" ]; then
 		# which BIOS this disc starts with is the core's own answer
 		id="$(python3 -c "
@@ -654,6 +667,7 @@ print('saturn_jp.bin' if n.startswith('suggest.japan') else 'saturn_na_eu.bin')"
 			--screenshot "1499=$work/ss-idle.tga" > "$work/ss-idle.engine" 2>&1
 		check "engine:saturn" "a Saturn project with its BIOS as firmware plays a 1500-frame movie in Chimera's engine, and the movie's presses of Start change the last picture" \
 			sh -c "grep -q '^frames=1500' '$work/ss.engine' && grep -q '^frames=1500' '$work/ss-idle.engine' && [ -s '$work/ss.tga' ] && ! cmp -s '$work/ss.tga' '$work/ss-idle.tga'"
+		turbo "engine:saturn-turbo-states" "$work/ss.chimeraProject" 500,1000 --files "$game" --firmware "$id=$bios"
 		# the two work RAMs (2 MB), the sound, VDP1 and VDP2 memories (512 KB each)
 		# and the colour memory (4 KB)
 		check "engine:saturn-bus" "Chimera's RAM search reads the Saturn's bus: $(grep -o '[0-9]* live ranges, [0-9]* of [0-9]* bytes searched' "$work/ss.engine")" \
@@ -670,6 +684,7 @@ print('saturn_jp.bin' if n.startswith('suggest.japan') else 'saturn_na_eu.bin')"
 		fi
 	else
 		report "engine:saturn" SKIP "no Saturn game with its BIOS files"
+		report "engine:saturn-turbo-states" SKIP "no Saturn game with its BIOS files"
 		report "engine:saturn-bus" SKIP "no Saturn game with its BIOS files"
 		report "engine:saturn-chd" SKIP "no Saturn game with its BIOS files"
 	fi
@@ -684,8 +699,10 @@ print('saturn_jp.bin' if n.startswith('suggest.japan') else 'saturn_na_eu.bin')"
 			--screenshot "1999=$work/fx-idle.tga" > "$work/fx-idle.engine" 2>&1
 		check "engine:pcfx" "a PC-FX project with its BIOS as firmware plays a 2000-frame movie in Chimera's engine, and the movie's presses change the last picture" \
 			sh -c "grep -q '^frames=2000' '$work/fx.engine' && grep -q '^frames=2000' '$work/fx-idle.engine' && [ -s '$work/fx.tga' ] && ! cmp -s '$work/fx.tga' '$work/fx-idle.tga'"
+		turbo "engine:pcfx-turbo-states" "$work/fx.chimeraProject" 700,1400 --files "$fxgame" --firmware "pcfx.rom=$fxbios"
 	else
 		report "engine:pcfx" SKIP "no PC-FX game with the console's BIOS"
+		report "engine:pcfx-turbo-states" SKIP "no PC-FX game with the console's BIOS"
 	fi
 	if [ -n "$lnx" ] && [ -f "$lxboot" ]; then
 		python3 "$mk" "$pkg" "$work/lx.chimeraProject" 1200 machine=lynx "panel=$work/lx.out" \
@@ -698,8 +715,10 @@ print('saturn_jp.bin' if n.startswith('suggest.japan') else 'saturn_na_eu.bin')"
 			--save-state "1199=$work/lx-idle-engine.state" > "$work/lx-idle.engine" 2>&1
 		check "engine:lynx" "a Lynx project with its boot ROM as firmware plays a 1200-frame movie in Chimera's engine, and the movie's presses of A make another state than the idle movie's" \
 			sh -c "grep -q '^frames=1200' '$work/lx.engine' && grep -q '^frames=1200' '$work/lx-idle.engine' && [ -s '$work/lx-engine.state' ] && ! cmp -s '$work/lx-engine.state' '$work/lx-idle-engine.state'"
+		turbo "engine:lynx-turbo-states" "$work/lx.chimeraProject" 600,1200 --files "$lxgame" --firmware "lynxboot.img=$lxboot"
 	else
 		report "engine:lynx" SKIP "no Lynx game with the console's boot ROM"
+		report "engine:lynx-turbo-states" SKIP "no Lynx game with the console's boot ROM"
 	fi
 	if [ -n "$svzip" ] && [ -f "$svbios" ]; then
 		python3 "$mk" "$pkg" "$work/sv.chimeraProject" 2400 machine=stv "panel=$work/sv.out" \
@@ -716,7 +735,7 @@ print('saturn_jp.bin' if n.startswith('suggest.japan') else 'saturn_na_eu.bin')"
 		report "engine:stv" SKIP "no ST-V game with the board's BIOS set"
 	fi
 else
-	for t in vb saturn saturn-bus saturn-chd pcfx lynx stv; do
+	for t in vb turbo-states saturn saturn-bus saturn-chd saturn-turbo-states pcfx pcfx-turbo-states lynx lynx-turbo-states stv; do
 		report "engine:$t" SKIP "set CHIMERA_ROOT to a Chimera checkout with build/meson-linux/chimera-run and this core's package (waterbox/build-package.sh -r <it>)"
 	done
 fi

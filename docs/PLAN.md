@@ -450,3 +450,72 @@ are run where the files are, before a push.
 The core needs a Chimera that asks a core about a game with the game's files
 (Chimera 25aacaa, 2026-10-12): an older one never asks for the Saturn's
 BIOS.
+
+## 2026-12-11: a state is the same whether its frames were drawn or not (Chimera's turbo states check)
+
+Chimera's Turbo seek runs frames without drawing them
+(`SetRenderingEnabled(0)`) and stores states on the way. TAStudio's state
+history check compares those states, byte for byte, with states stored on
+the same frames played normally, and reported them as bad. Chimera's check
+for this (`chimera-run --check-turbo-states`) found three kinds of
+difference:
+
+- the core's own: the drawing switch (`g_render`), the picture handed out
+  (`g_picture`, a heap buffer written only on frames drawn) and its size
+  (`g_width`, `g_height`);
+- `g_spec.skip`, the switch as the core passed it to Mednafen;
+- Mednafen's own, because Mednafen was told to skip drawing: its copy of the
+  switch (`MDFN_IEN_VB::skip`, `MDFN_IEN_PCFX::skip`), the PC-FX's line
+  buffers and its RAINBOW decoder's buffers, and the screen Mednafen draws
+  into (a heap buffer the Virtual Boy writes only when drawing).
+
+None of Mednafen's is anything a game reads. Read in Mednafen 1.32.1's
+source: the Virtual Boy skips only the copy of its frame buffer to the
+screen (the drawing into the console's own frame buffer is skipped only
+with `vb.allow_draw_skip`, which is off and is not a setting of this
+core); the Saturn draws every line whatever the switch and skips only the
+light gun's cross; the Lynx skips only the copy of its lines to the screen;
+the PC-FX still runs its video chips' sprites (so their collision and
+overflow flags are the same) and reads the RAINBOW decoder's data, and skips
+only the decoding of pictures and the mixing of layers. But the PC-FX's
+RAINBOW buffers are read again by the next frame, so they are not only
+output.
+
+So Mednafen is no longer told to skip drawing: it draws every frame, and
+without drawing only the core's copy of the picture (`take_picture`) is
+left out. The switch, the picture and its size are in no state
+(`ECL_INVISIBLE`, `alloc_invisible`): every frame drawn writes the whole
+picture again and nothing reads it back. The screen Mednafen draws into
+stays in the state: the Saturn's interlaced modes draw one field a frame
+and the picture handed out takes the other field from the frame before.
+
+The check, before and after (idle movies; the Saturn, PC-FX and Lynx with
+games and BIOS files that are not in this repository; the states are
+stored with every frame drawn, at the last frame checked, the Virtual Boy's
+and the Lynx's at frame 299):
+
+| Machine | Before | After | State, before and after |
+|---|---|---|---|
+| Virtual Boy (the test program) | differs at 100, 200, 300 | the same | 1,626,514 / 1,278,360 bytes |
+| Saturn (Virtua Fighter 2, Japan) | differs at 300, 600, 900 | the same | 8,776,380 / 7,424,706 bytes |
+| PC-FX (Last Imperial Prince) | differs at 600, 1200, 1800 | the same | 6,596,594 / 6,354,936 bytes |
+| Lynx (Blue Lightning) | not run | the same | 889,234 / 823,704 bytes |
+
+What it costs: Mednafen now draws on frames a Turbo seek runs, which it
+did not before. Frames run without drawing, the way a Turbo
+seek runs them (`chimera-run --frames`, twice each, the same projects):
+the PC-FX's 1800 frames took 9.4 to 9.6 s against 6.2 s before, half as
+long again, because it now decodes and mixes its pictures; the Saturn's 900
+(14.1 s), the Lynx's 900 (1.3 s) and the Virtual Boy's 300 (1.6 to 1.7 s)
+took what they took before.
+
+The owner decided that every core's test script runs Chimera's check
+(user-decided, 2026-12-10). `engine:turbo-states` runs it on the Virtual Boy
+project at frames 100, 200 and 300, everywhere (the test program draws
+nothing, so the picture there is black: the check still finds the switch
+and the picture's buffer); `engine:saturn-turbo-states`,
+`engine:pcfx-turbo-states` and `engine:lynx-turbo-states` run it on the
+game projects where the files are, and say SKIP without them. Seen to
+fail once on purpose: with the picture's size put back in the state,
+the check on the Virtual Boy program failed and named `g_width` and
+`g_height`.

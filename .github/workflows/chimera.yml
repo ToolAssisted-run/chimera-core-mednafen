@@ -129,7 +129,7 @@ jobs:
           [ "$rc" -eq 0 ]
           for t in source:patched package:generated package:fresh vb:runs vb:pad vb:sandbox vb:controls \
                    vb:lag vb:state-every-frame vb:state-other-box vb:state-rewind vb:save-data refused:no-game \
-                   refused:machine engine:vb; do
+                   refused:machine engine:vb engine:turbo-states; do
             grep -q "^$t  *PASS " gate.out || { echo "$t did not pass"; exit 1; }
           done
 

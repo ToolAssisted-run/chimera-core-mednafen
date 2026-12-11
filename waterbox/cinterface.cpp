@@ -101,9 +101,18 @@ EmulateSpecStruct g_spec;
 std::vector<int32> g_lineWidths;
 ECL_INVISIBLE int16_t g_audio[kMaxSamples * 2];
 int g_audioFrames;
-std::vector<uint32_t> g_picture;
-int g_width, g_height;
-bool g_render = true;
+// The picture handed out, its size and the drawing switch are in no
+// savestate (alloc_invisible, ECL_INVISIBLE). Chimera's Turbo seek runs
+// frames without drawing them and stores states on the way; a state must be
+// the same bytes whether its frames were drawn or not. The picture is only
+// output: take_picture writes it whole from Mednafen's surface on every frame
+// drawn, and nothing reads it back. Mednafen itself is never told to skip
+// drawing (FrameAdvance), so its surface and its own video state are the same
+// on every frame either way.
+uint32_t *g_picture;
+size_t g_pictureRoom;  // pixels g_picture has room for
+ECL_INVISIBLE int g_width, g_height;
+ECL_INVISIBLE bool g_render = true;
 
 // ---- the machine's memory ---------------------------------------------------
 // What the systems tell of their RAM as they start. A memory kept as bytes is
@@ -622,6 +631,9 @@ void start_frame_buffers()
 	g_spec.SoundRate = kSampleRate;
 	g_spec.VideoFormatChanged = true;
 	g_spec.SoundFormatChanged = true;
+	g_pictureRoom = size_t(g_system->fb_width) * g_system->fb_height;
+	g_picture = static_cast<uint32_t *>(alloc_invisible(g_pictureRoom * 4));
+	if (!g_picture) throw MDFN_Error(0, "the picture does not fit in the invisible heap (waterbox.config memoryLayoutMiB)");
 }
 
 // the picture of the frame just run: the rectangle Mednafen says was drawn,
@@ -639,7 +651,7 @@ void take_picture()
 		w = 0;
 		for (int y = r.y; y < r.y + r.h; y++) w = std::max(w, int(g_lineWidths[y]));
 	}
-	if (w <= 0) return;
+	if (w <= 0 || size_t(w) * r.h > g_pictureRoom) return;
 	const uint32 *src = g_surface->pixels + r.x + r.y * g_surface->pitchinpix;
 	if (g_system->rotated == MDFN_ROTATE90 || g_system->rotated == MDFN_ROTATE270)
 	{
@@ -648,7 +660,7 @@ void take_picture()
 		bool const left = g_system->rotated == MDFN_ROTATE90;
 		g_width = r.h;
 		g_height = w;
-		g_picture.assign(size_t(w) * r.h, 0);
+		std::fill_n(g_picture, size_t(w) * r.h, 0u);
 		for (int y = 0; y < r.h; y++, src += g_surface->pitchinpix)
 		{
 			int const lw = perLine ? std::min(int(g_lineWidths[r.y + y]), w) : w;
@@ -664,7 +676,7 @@ void take_picture()
 	}
 	g_width = w;
 	g_height = r.h;
-	g_picture.assign(size_t(w) * r.h, 0);
+	std::fill_n(g_picture, size_t(w) * r.h, 0u);
 	for (int y = 0; y < r.h; y++, src += g_surface->pitchinpix)
 	{
 		int const lw = perLine ? std::min(int(g_lineWidths[r.y + y]), w) : w;
@@ -1085,7 +1097,11 @@ ECL_EXPORT void SetAxis(int32_t i, int32_t value)
 
 ECL_EXPORT void FrameAdvance(uint64_t)
 {
-	g_spec.skip = !g_render;
+	// Mednafen is never told to skip drawing (g_spec.skip stays false): what
+	// it skips is not only output. The PC-FX's RAINBOW decoder and line
+	// buffers, the Virtual Boy's and the Lynx's own record of the switch and
+	// the lines drawn, are in the state, and a skipped frame left them other
+	// than a drawn one. Without drawing only take_picture is left out.
 	g_spec.SoundBufSize = 0;
 	g_lineWidths[0] = ~0;
 	g_inputRead = false;
@@ -1105,7 +1121,7 @@ ECL_EXPORT void FrameAdvance(uint64_t)
 ECL_EXPORT int InputWasRead(void) { return g_inputRead ? 1 : 0; }
 ECL_EXPORT void SetRenderingEnabled(int on) { g_render = on != 0; }
 
-ECL_EXPORT uint32_t *GetVideoBgra(void) { return g_picture.data(); }
+ECL_EXPORT uint32_t *GetVideoBgra(void) { return g_picture; }
 ECL_EXPORT int GetVideoWidth(void) { return g_width; }
 ECL_EXPORT int GetVideoHeight(void) { return g_height; }
 // a game whose monitor stands on its side has the shape of one that does
