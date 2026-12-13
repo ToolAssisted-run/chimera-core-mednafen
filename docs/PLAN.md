@@ -499,7 +499,7 @@ and the Lynx's at frame 299):
 | Virtual Boy (the test program) | differs at 100, 200, 300 | the same | 1,626,514 / 1,278,360 bytes |
 | Saturn (Virtua Fighter 2, Japan) | differs at 300, 600, 900 | the same | 8,776,380 / 7,424,706 bytes |
 | PC-FX (Last Imperial Prince) | differs at 600, 1200, 1800 | the same | 6,596,594 / 6,354,936 bytes |
-| Lynx (Blue Lightning) | not run | the same | 889,234 / 823,704 bytes |
+| Lynx (Blue Lightning) | differs (see the correction below) | the same | 889,234 / 823,704 bytes |
 
 What it costs: Mednafen now draws on frames a Turbo seek runs, which it
 did not before. Frames run without drawing, the way a Turbo
@@ -519,3 +519,11 @@ game projects where the files are, and say SKIP without them. Seen to
 fail once on purpose: with the picture's size put back in the state,
 the check on the Virtual Boy program failed and named `g_width` and
 `g_height`.
+
+Correction (2026-12-13): the table first said the Lynx's "before" check was
+not run. It was run later on 2026-12-11, in the same round of work, after
+the commit above: on the package from before that commit, the check on Blue
+Lightning differed in about 78 KB in 110 to 159 places, and named
+`g_render`, `g_spec` + 0x38, `LynxLineDrawn`, `g_width`, `g_height` and the
+picture (`g_picture`), the same kind of thing as on the other machines. In
+that run the state was 893,330 bytes before the change and 823,704 after.
