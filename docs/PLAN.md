@@ -527,3 +527,55 @@ Lightning differed in about 78 KB in 110 to 159 places, and named
 `g_render`, `g_spec` + 0x38, `LynxLineDrawn`, `g_width`, `g_height` and the
 picture (`g_picture`), the same kind of thing as on the other machines. In
 that run the state was 893,330 bytes before the change and 823,704 after.
+
+## 2026-12-24: Virtual Boy VIP PARAM_BASE, affine wrap, and 20 us timer fixes (user-decided, 2026-12-24, Chimera issue 869)
+
+A user asked for a separate Beetle VB core to TAS Dragon Hopper on Virtual
+Boy (Chimera issue 869). Beetle VB (`libretro/beetle-vb-libretro`) is a fork
+of Mednafen's Virtual Boy core that carries a few Virtual Boy bug fixes not
+in Mednafen 1.32.1. The owner decided to backport those fixes into this core
+rather than maintain a second Virtual Boy core.
+
+Patch `0011-virtual-boy-vip-param-base-and-timer-fixes.patch` backports
+three fixes from `libretro/beetle-vb-libretro`:
+
+- **VIP `PARAM_BASE` alignment** (`83ed4260`): `VIP_DrawBlock` masked
+  `world_ptr[9]` with `0xFFF0`, forcing 32-byte alignment where Virtual Boy
+  hardware uses 16-byte (8-halfword) affine parameter tables and 4-byte
+  (2-halfword) HBias entries. Dragon Hopper double-buffers its affine tables
+  across bases such as `0x93A0` and `0x93A8`, so the mask collapsed odd
+  tables onto even ones and made the tower layer snap back and forth by a
+  row between frames. `param_base` is now `world_ptr[9]` unmasked, and HBias
+  forms the right-eye address by OR-ing bit 0 of the halfword address so odd
+  bases still feed the left-eye entry to both eyes.
+- **Affine DRAM wrap and signed shift** (`cc9498d6`): `DrawAffine` now wraps
+  each of its five parameter halfword reads (`mx`, `mp`, `my`, `dx`, `dy`)
+  individually with `& 0xFFFF` so an unaligned `PARAM_BASE` near the top of
+  DRAM cannot read past `DRAM[0xFFFF]`, and shifts `mx` and `my` as unsigned
+  values to avoid undefined behavior on negative coordinates.
+- **20 us timer rate** (`73b1aa24`): the fast timer interval
+  (`T-Clk-Sel = 1`) now uses 400 master cycles (20 us at 20 MHz) in
+  `TIMER_Update`, `TIMER_Write`, `TIMER_GetRegister`, and
+  `TIMER_SetRegister`, instead of Mednafen's 500 cycles (25 us, 80% speed).
+
+**Tests added** (`tests/make-vb-program.py`, `waterbox/run-gate.sh`,
+`.github/workflows/chimera.yml`):
+
+- `vb:affine-param-base`: assembles two Virtual Boy test programs with
+  identical tiles, BGMap, and affine tables at `0x93A0` (Tile 1) and
+  `0x93A8` (Tile 2), differing only in World 31's `PARAM_BASE`. Checks that
+  both render non-blank pictures, their digests differ (`6e2555551f134283`
+  vs `635046b3f698b283`), and native matches the sandbox.
+- `vb:timer-20us`: assembles a Virtual Boy test program that starts the
+  20 us timer from `65535` (`0xFFFF`) and copies the countdown into WRAM.
+  Checks that after 10 frames (3,978,240 cycles) it lands in `55400..55800`
+  (measured `55590` in both native and sandbox).
+
+Broken on purpose by removing patch `0011`: both new tests failed
+(`vb:affine-param-base` produced the same digest `6e2555551f134283` for both
+`0x93A0` and `0x93A8`; `vb:timer-20us` counted down to `57579` instead of
+`55590`; 16 passed, 2 failed, 76 skipped). With patch `0011` in place:
+`waterbox/run-gate.sh` 18 passed, 0 failed, 76 skipped (no commercial games
+or BIOS files on this machine; Dragon Hopper itself was not run here),
+`tests/run-frontend.sh` 2 passed, 0 failed, 5 skipped, and Chimera's
+`test-packages` 0 failed.
