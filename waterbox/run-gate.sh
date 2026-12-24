@@ -221,6 +221,37 @@ mkdir -p "$work/vb-saves"
 nat vb-save vb --frames 10 --report 10 --savedata-out "$work/vb-saves"
 save_round_trip "vb:save-data" virtualboy cart "$work/vbgame/chimera-test.vb" "$work/vb-saves" sav '' "a cartridge's save memory"
 
+# VIP affine PARAM_BASE alignment (Chimera issue 869, Dragon Hopper): an odd
+# 16-byte base (0x93A8) must draw its own parameter table rather than
+# collapsing onto the even base below it (0x93A0), and match native vs sandbox
+mkdir -p "$work/vbaff-even" "$work/vbaff-odd"
+python3 "$root/tests/make-vb-program.py" "$work/vbaff-even/chimera-test.vb" --affine-param-base 0x93a0
+python3 "$root/tests/make-vb-program.py" "$work/vbaff-odd/chimera-test.vb" --affine-param-base 0x93a8
+folder vbae '{"machine":"virtualboy"}' cart "$work/vbaff-even/chimera-test.vb"
+folder vbao '{"machine":"virtualboy"}' cart "$work/vbaff-odd/chimera-test.vb"
+nat vbae-nat vbae --frames 10 --report 10
+nat vbao-nat vbao --frames 10 --report 10
+box vbao-box vbao --frames 10 --report 10
+vbae_pic="$(stream "$work/vbae-nat.out" | tail -1 | awk '{print $7}')"
+vbao_pic="$(stream "$work/vbao-nat.out" | tail -1 | awk '{print $7}')"
+vbao_box_pic="$(stream "$work/vbao-box.out" | tail -1 | awk '{print $7}')"
+vb_blank_pic="$(stream "$work/vb-idle.out" | head -1 | awk '{print $7}')"
+check "vb:affine-param-base" "affine PARAM_BASE 0x93a8 draws a different picture (${vbao_pic:-none}) than 0x93a0 (${vbae_pic:-none}), neither blank (${vb_blank_pic:-none}), and matches the sandbox (${vbao_box_pic:-none})" \
+	[ -n "$vbae_pic" -a -n "$vbao_pic" -a "$vbae_pic" != "$vb_blank_pic" -a "$vbao_pic" != "$vb_blank_pic" -a "$vbae_pic" != "$vbao_pic" -a "$vbao_pic" = "$vbao_box_pic" ]
+
+# 20 us hardware timer rate (Chimera issue 869): at 20 MHz, 10 frames
+# (3,978,240 cycles) is ~9,945 ticks at 400 cycles/tick (counter from 0xFFFF
+# drops to ~55590), vs ~7,956 ticks at the old 500 cycles/tick (~57579)
+mkdir -p "$work/vbtimer"
+python3 "$root/tests/make-vb-program.py" "$work/vbtimer/chimera-test.vb" --timer-20us
+folder vbt '{"machine":"virtualboy"}' cart "$work/vbtimer/chimera-test.vb"
+nat vbt-nat vbt --frames 10 --report 10 --dump-domain WRAM "$work/vbt.wram"
+box vbt-box vbt --frames 10 --report 10 --dump-domain WRAM "$work/vbt-box.wram"
+vbt_rem="$(od -An -tu2 -j8 -N2 "$work/vbt.wram" 2> /dev/null | tr -d ' ')"
+vbt_box_rem="$(od -An -tu2 -j8 -N2 "$work/vbt-box.wram" 2> /dev/null | tr -d ' ')"
+check "vb:timer-20us" "20 us timer counts down from 65535 to ${vbt_rem:-nothing} in 10 frames (400 cycles/tick, expected 55400..55800; sandbox ${vbt_box_rem:-nothing})" \
+	[ "${vbt_rem:-0}" -ge 55400 -a "${vbt_rem:-0}" -le 55800 -a "${vbt_rem:-0}" = "${vbt_box_rem:-1}" ]
+
 # ------------------------------------------------- what is refused
 mkdir -p "$work/none"
 printf '{}' > "$work/none/slots"

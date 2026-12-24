@@ -1,0 +1,146 @@
+Fix Virtual Boy VIP PARAM_BASE alignment, affine DRAM wrap, and 20 us timer.
+
+Three Virtual Boy emulation bugs in Mednafen 1.32.1 are fixed here,
+backported from libretro/beetle-vb-libretro (Chimera issue 869):
+
+1. VIP_DrawBlock masked PARAM_BASE (world_ptr[9]) with 0xFFF0, forcing a
+   32-byte alignment that Virtual Boy hardware does not impose. Affine
+   parameter entries are 8 halfwords (16 bytes) and HBias entries are 2
+   halfwords (4 bytes). Games like Dragon Hopper alternate affine tables
+   between even and odd 16-byte bases (such as 0x93A0 and 0x93A8), so
+   masking the low 4 bits collapsed odd tables onto their even neighbor
+   and made layers snap back and forth by a row between frames. Removing
+   the mask fixes affine tables; HBias forms the right-eye address by
+   OR-ing bit 0 of the halfword address so odd bases still feed the
+   left-eye entry to both eyes (beetle-vb-libretro 83ed4260).
+
+2. DrawAffine indexed param_ptr[0..4] from a single wrapped pointer into
+   DRAM and left-shifted signed mx/my. Wrapping each parameter halfword
+   individually avoids reading past the end of DRAM when PARAM_BASE is
+   unaligned near 0xFFFF, and shifting as unsigned avoids undefined
+   behavior on negative coordinates (beetle-vb-libretro cc9498d6).
+
+3. The Virtual Boy's fast timer interval (T-Clk-Sel = 1) is 20 us, which
+   at the 20 MHz master clock is 400 cycles, matching the 2000 cycles used
+   for 100 us. Mednafen used 500 cycles (25 us), running the 20 us timer
+   at 80% of hardware speed (beetle-vb-libretro 73b1aa24).
+
+--- a/src/vb/timer.cpp
++++ b/src/vb/timer.cpp
+@@ -63,7 +63,13 @@
+    }
+ 
+    VBIRQ_Assert(VBIRQ_SOURCE_TIMER, TimerStatusShadow && (TimerControl & TC_TIMZINT));
++#if defined(CHIMERA_CORE)
++   // chimera: the 20 us timer interval at 20 MHz is 400 master cycles, not
++   // 500 (25 us) (beetle-vb-libretro 73b1aa24).
++   TimerDivider += (TimerControl & TC_TCLKSEL) ? 400 : 2000;
++#else
+    TimerDivider += (TimerControl & TC_TCLKSEL) ? 500 : 2000;
++#endif
+   }
+  }
+ 
+@@ -141,7 +147,11 @@
+ 	     if((V & TC_TENABLE) && !(TimerControl & TC_TENABLE))
+ 	     {
+ 	      //TimerCounter = TimerReloadValue;
++#if defined(CHIMERA_CORE)
++	      TimerDivider = (V & TC_TCLKSEL) ? 400 : 2000;
++#else
+ 	      TimerDivider = (V & TC_TCLKSEL) ? 500 : 2000;
++#endif
+ 	     }
+ 	     TimerControl = V & (0x10 | 0x08 | 0x01);
+ 
+@@ -208,7 +218,11 @@
+ 		(int)(bool)(ret & TC_TENABLE),
+ 		(int)(bool)(ret & TC_TIMZINT),
+ 		(int)(bool)(ret & TC_TCLKSEL),
++#if defined(CHIMERA_CORE)
++		(double)VB_MASTER_CLOCK / ((ret & TC_TCLKSEL) ? 400 : 2000) / 1000 );
++#else
+ 		(double)VB_MASTER_CLOCK / ((ret & TC_TCLKSEL) ? 500 : 2000) / 1000 );
++#endif
+ 	break;
+ 
+   case TIMER_GSREG_DIVCOUNTER:
+@@ -236,7 +250,11 @@
+ 	break;
+ 
+   case TIMER_GSREG_DIVCOUNTER:
++#if defined(CHIMERA_CORE)
++        TimerDivider = value % ((TimerControl & TC_TCLKSEL) ? 400 : 2000);
++#else
+         TimerDivider = value % ((TimerControl & TC_TCLKSEL) ? 500 : 2000);
++#endif
+         break;
+ 
+   case TIMER_GSREG_RELOAD_VALUE:
+--- a/src/vb/vip_draw.inc
++++ b/src/vb/vip_draw.inc
+@@ -152,8 +152,16 @@
+  const uint32 SourceX_Size = 512 * BGMap_XCount;
+  const uint32 SourceY_Size = 512 * BGMap_YCount;
+ 
++#if defined(CHIMERA_CORE)
++ // chimera: wrap each affine parameter halfword within DRAM so an unaligned
++ // PARAM_BASE near 0xFFFF cannot read past DRAM (beetle-vb-libretro cc9498d6).
++ const uint32 param_idx = ParamBase + 8 * (RealY - DestY);
++ int16 mx = DRAM[param_idx & 0xFFFF], mp = (ParallaxDisabled ? 0 : DRAM[(param_idx + 1) & 0xFFFF]),
++       my = DRAM[(param_idx + 2) & 0xFFFF], dx = DRAM[(param_idx + 3) & 0xFFFF], dy = DRAM[(param_idx + 4) & 0xFFFF];
++#else
+  const uint16 *param_ptr = &DRAM[(ParamBase + 8 * (RealY - DestY)) & 0xFFFF];
+  int16 mx = param_ptr[0], mp = (ParallaxDisabled ? 0 : param_ptr[1]), my = param_ptr[2], dx = param_ptr[3], dy = param_ptr[4];
++#endif
+ 
+  uint32 SourceX, SourceY;
+  uint32 SourceX_Mask, SourceY_Mask;
+@@ -167,8 +175,15 @@
+  if((uint16)(RealY - DestY) > DestHeight)
+   return;
+ 
++#if defined(CHIMERA_CORE)
++ // chimera: shift as unsigned so negative mx or my does not invoke undefined
++ // behavior (beetle-vb-libretro cc9498d6).
++ SourceX = (uint32)(int32)mx << 6;
++ SourceY = (uint32)(int32)my << 6;
++#else
+  SourceX = (int32)mx << 6;
+  SourceY = (int32)my << 6;
++#endif
+ 
+  if(DestX & 0x8000)
+  {
+@@ -418,7 +433,16 @@
+   uint16 my = world_ptr[6];
+   uint16 window_width = sign_11_to_s16(world_ptr[7]);
+   uint16 window_height = (world_ptr[8] & 0x3FF);
++#if defined(CHIMERA_CORE)
++  // chimera: PARAM_BASE is a halfword address into DRAM. Affine parameter
++  // entries are 8 halfwords (16 bytes) and HBias entries are 2 halfwords
++  // (4 bytes), so masking off the low 4 bits forced a 32-byte alignment the
++  // hardware does not impose and collapsed odd 16-byte tables onto even ones,
++  // breaking Dragon Hopper's affine tower layer (beetle-vb-libretro 83ed4260).
++  uint32 param_base = world_ptr[9];
++#else
+   uint32 param_base = (world_ptr[9] & 0xFFF0);
++#endif
+   uint16 overplane_char = world_ptr[10];
+ 
+   if(end)
+@@ -476,7 +500,14 @@
+     if(lron[lr])
+     {
+      if(bgm == 1)	// HBias
++#if defined(CHIMERA_CORE)
++      // chimera: VIP forms the right-eye HBias address by OR-ing bit 0 of the
++      // halfword address (byte bit 1), so an odd PARAM_BASE feeds the left-eye
++      // entry to both eyes (beetle-vb-libretro 83ed4260).
++      srcX += (int16)DRAM[((param_base + ((RealY - DestY) * 2)) | lr) & 0xFFFF];
++#else
+       srcX += (int16)DRAM[(param_base + (((RealY - DestY) * 2) | lr)) & 0xFFFF];
++#endif
+ 
+      DrawBG(fb[lr], RealY, lr, bgmap_base, over, overplane_char, (int32)(int16)srcX, (int32)(int16)srcY, scx, scy, DestX, DestY, window_width, window_height);
+     }
